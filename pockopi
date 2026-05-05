@@ -1,0 +1,735 @@
+import { useState, useMemo, useEffect, useRef } from "react";
+import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, PieChart, Pie } from "recharts";
+
+const G="#22c55e",GD="#16a34a",BG="#0f1117",CARD="#1a1d27",CARD2="#21263a",BORDER="#2a2f45",TEXT="#e2e8f0",MUTED="#64748b",RED="#f87171";
+const fmt=n=>"Rp "+Number(n).toLocaleString("id-ID");
+const INP={background:"#0f1117",border:`1px solid ${BORDER}`,borderRadius:8,color:TEXT,padding:"7px 10px",fontSize:13,width:"100%",boxSizing:"border-box",outline:"none"};
+const MONTHS=["Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"];
+const trxCtr={v:1},budCtr={v:1};
+
+// ── localStorage helpers ──
+const lsGet=(key,fallback)=>{try{const v=localStorage.getItem(key);return v!==null?JSON.parse(v):fallback;}catch{return fallback;}};
+const lsSet=(key,val)=>{try{localStorage.setItem(key,JSON.stringify(val));}catch{}};
+
+const Kpi=({label,value,sub,up,color})=>(
+  <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:"18px 20px",flex:1,minWidth:140}}>
+    <div style={{color:MUTED,fontSize:11,marginBottom:6,textTransform:"uppercase",letterSpacing:1}}>{label}</div>
+    <div style={{color:color||TEXT,fontSize:20,fontWeight:700,marginBottom:4}}>{value}</div>
+    {sub&&<div style={{color:up?G:RED,fontSize:12}}>{sub}</div>}
+  </div>
+);
+
+const TipChart=({active,payload,label})=>active&&payload?.length?(
+  <div style={{background:CARD2,border:`1px solid ${BORDER}`,borderRadius:8,padding:"10px 14px"}}>
+    <div style={{color:MUTED,fontSize:11,marginBottom:4}}>{label}</div>
+    <div style={{color:G,fontWeight:700}}>{fmt(payload[0].value)}</div>
+  </div>
+):null;
+
+const Modal=({title,onClose,children})=>(
+  <div style={{position:"fixed",inset:0,background:"#000000bb",display:"flex",alignItems:"center",justifyContent:"center",zIndex:100}}>
+    <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:16,padding:24,width:"90%",maxWidth:480,maxHeight:"80vh",overflowY:"auto"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+        <div style={{color:G,fontWeight:700,fontSize:14}}>{title}</div>
+        <button onClick={onClose} style={{background:"transparent",color:MUTED,border:"none",fontSize:22,cursor:"pointer",lineHeight:1}}>×</button>
+      </div>
+      {children}
+    </div>
+  </div>
+);
+
+const ConfirmModal=({id,label,onConfirm,onCancel})=>(
+  <div style={{position:"fixed",inset:0,background:"#000000aa",display:"flex",alignItems:"center",justifyContent:"center",zIndex:99}}>
+    <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:16,padding:28,maxWidth:320,width:"90%",textAlign:"center"}}>
+      <div style={{fontSize:30,marginBottom:10}}>🗑️</div>
+      <div style={{color:TEXT,fontWeight:700,marginBottom:8}}>{label}</div>
+      <div style={{color:MUTED,fontSize:13,marginBottom:20}}><b style={{color:G}}>{id}</b> akan dihapus permanen.</div>
+      <div style={{display:"flex",gap:10,justifyContent:"center"}}>
+        <button onClick={onConfirm} style={{background:RED,color:"#fff",border:"none",borderRadius:8,padding:"8px 24px",fontWeight:700,cursor:"pointer"}}>Hapus</button>
+        <button onClick={onCancel} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:8,padding:"8px 18px",cursor:"pointer"}}>Batal</button>
+      </div>
+    </div>
+  </div>
+);
+
+const TabBtn=({label,active,onClick})=>(
+  <button onClick={onClick} style={{background:"transparent",color:active?G:MUTED,border:"none",borderBottom:active?`2px solid ${G}`:"2px solid transparent",padding:"8px 16px",fontSize:13,cursor:"pointer",fontWeight:active?700:400,marginBottom:-1,whiteSpace:"nowrap"}}>{label}</button>
+);
+
+const FBtn=({label,active,onClick,ac})=>(
+  <button onClick={onClick} style={{background:active?(ac||G):"transparent",color:active?(ac===RED?"#fff":"#000"):MUTED,border:`1px solid ${active?(ac||G):BORDER}`,borderRadius:8,padding:"5px 13px",fontSize:12,cursor:"pointer",fontWeight:active?700:400}}>{label}</button>
+);
+
+const thS={textAlign:"left",padding:"10px 10px",color:MUTED,fontWeight:600,fontSize:11,textTransform:"uppercase",whiteSpace:"nowrap"};
+const td=(x={})=>({padding:"12px 10px",...x});
+
+export default function App() {
+  const today=new Date();
+  const initKey=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}`;
+
+  // ── Load initial state from localStorage ──
+  const [tab,setTab]=useState("Dashboard");
+  const [monthKey,setMonthKey]=useState(initKey);
+  const [allTrx,setAllTrx]=useState(()=>lsGet("sd:allTrx",{}));
+  const [allBudget,setAllBudget]=useState(()=>lsGet("sd:allBudget",{}));
+  const [products,setProducts]=useState(()=>lsGet("sd:products",[]));
+  const [split40Name,setSplit40Name]=useState(()=>lsGet("sd:s40","Pihak A"));
+  const [split60Name,setSplit60Name]=useState(()=>lsGet("sd:s60","Pihak B"));
+  const [saveStatus,setSaveStatus]=useState("saved"); // "saved" | "saving" | "error"
+
+  const [filter,setFilter]=useState("Semua");
+  const [editId,setEditId]=useState(null);
+  const [editData,setEditData]=useState({});
+  const [showAdd,setShowAdd]=useState(false);
+  const [newTrx,setNewTrx]=useState({customer:"",product:"",qty:1,amount:"",hpp:"",date:"",paid:false});
+  const [delConfirm,setDelConfirm]=useState(null);
+  const [selCustomer,setSelCustomer]=useState(null);
+  const [showProdMgr,setShowProdMgr]=useState(false);
+  const [editProdIdx,setEditProdIdx]=useState(null);
+  const [editProdVal,setEditProdVal]=useState("");
+  const [newProd,setNewProd]=useState("");
+  const [showAddBudget,setShowAddBudget]=useState(false);
+  const [newBudget,setNewBudget]=useState({type:"masuk",label:"",amount:"",date:"",cat:""});
+  const [editBudId,setEditBudId]=useState(null);
+  const [editBudData,setEditBudData]=useState({});
+  const [delBudConfirm,setDelBudConfirm]=useState(null);
+  const [budFilter,setBudFilter]=useState("Semua");
+  const [editSplitNames,setEditSplitNames]=useState(false);
+
+  // ── Load counters ──
+  useEffect(()=>{
+    const c=lsGet("sd:ctr",{t:1,b:1});
+    trxCtr.v=c.t; budCtr.v=c.b;
+  },[]);
+
+  // ── Auto-save with debounce ──
+  const saveTimer=useRef(null);
+  useEffect(()=>{
+    setSaveStatus("saving");
+    clearTimeout(saveTimer.current);
+    saveTimer.current=setTimeout(()=>{
+      try {
+        lsSet("sd:allTrx",allTrx);
+        lsSet("sd:allBudget",allBudget);
+        lsSet("sd:products",products);
+        lsSet("sd:s40",split40Name);
+        lsSet("sd:s60",split60Name);
+        lsSet("sd:ctr",{t:trxCtr.v,b:budCtr.v});
+        setSaveStatus("saved");
+      } catch {
+        setSaveStatus("error");
+      }
+    },400);
+    return ()=>clearTimeout(saveTimer.current);
+  },[allTrx,allBudget,products,split40Name,split60Name]);
+
+  // ── Derived ──
+  const [y,m]=monthKey.split("-").map(Number);
+  const monthLabel=`${MONTHS[m-1]} ${y}`;
+  const trx=allTrx[monthKey]||[];
+  const budget=allBudget[monthKey]||[];
+  const setTrx=fn=>setAllTrx(p=>({...p,[monthKey]:typeof fn==="function"?fn(p[monthKey]||[]):fn}));
+  const setBudget=fn=>setAllBudget(p=>({...p,[monthKey]:typeof fn==="function"?fn(p[monthKey]||[]):fn}));
+
+  const totalRevenue=useMemo(()=>trx.filter(t=>t.paid).reduce((s,t)=>s+Number(t.amount)*Number(t.qty),0),[trx]);
+  const unpaid=useMemo(()=>trx.filter(t=>!t.paid).length,[trx]);
+  const avgTrx=useMemo(()=>trx.length?Math.round(trx.reduce((s,t)=>s+Number(t.amount)*Number(t.qty),0)/trx.length):0,[trx]);
+  const totalMasuk=useMemo(()=>budget.filter(b=>b.type==="masuk").reduce((s,b)=>s+Number(b.amount),0),[budget]);
+  const totalKeluar=useMemo(()=>budget.filter(b=>b.type==="keluar").reduce((s,b)=>s+Number(b.amount),0),[budget]);
+  const totalHPP=useMemo(()=>trx.reduce((s,t)=>s+Number(t.hpp||0)*Number(t.qty),0),[trx]);
+  const netRevenue=totalRevenue-totalHPP;
+  const split40=Math.round(netRevenue*0.4);
+  const split60=Math.round(netRevenue*0.6);
+
+  const filtered=useMemo(()=>{
+    const base=selCustomer?trx.filter(t=>t.customer===selCustomer):trx;
+    if(filter==="Lunas") return base.filter(t=>t.paid);
+    if(filter==="Belum") return base.filter(t=>!t.paid);
+    return base;
+  },[filter,trx,selCustomer]);
+
+  const customers=useMemo(()=>{
+    const map={};
+    trx.forEach(t=>{
+      if(!map[t.customer]) map[t.customer]={name:t.customer,totalTrx:0,totalItems:0,totalSpend:0,lunas:0,belum:0,orders:[]};
+      map[t.customer].totalTrx++;
+      map[t.customer].totalItems+=Number(t.qty);
+      map[t.customer].totalSpend+=Number(t.amount)*Number(t.qty);
+      t.paid?map[t.customer].lunas++:map[t.customer].belum++;
+      map[t.customer].orders.push(t);
+    });
+    return Object.values(map).sort((a,b)=>b.totalSpend-a.totalSpend);
+  },[trx]);
+
+  const topProducts=useMemo(()=>{
+    const map={};
+    trx.forEach(t=>{map[t.product]=(map[t.product]||0)+Number(t.qty);});
+    return Object.entries(map).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([name,sales])=>({name,sales}));
+  },[trx]);
+
+  const revenueData=useMemo(()=>{
+    const map={};
+    trx.forEach(t=>{const d=t.date?.slice(8,10);if(!d)return;map[d]=(map[d]||0)+(t.paid?Number(t.amount)*Number(t.qty):0);});
+    return Object.entries(map).sort().map(([d,v])=>({label:`${parseInt(d)} ${MONTHS[m-1]}`,revenue:v}));
+  },[trx,m]);
+
+  const filteredBudget=useMemo(()=>budFilter==="Semua"?budget:budget.filter(b=>b.type===(budFilter==="Masuk"?"masuk":"keluar")),[budget,budFilter]);
+  const pieData=[{name:split40Name+" (40%)",value:Math.max(0,split40),color:G},{name:split60Name+" (60%)",value:Math.max(0,split60),color:"#3b82f6"}];
+
+  // ── Handlers ──
+  const prevMonth=()=>{const d=new Date(y,m-2);setMonthKey(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);setSelCustomer(null);};
+  const nextMonth=()=>{const d=new Date(y,m);setMonthKey(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);setSelCustomer(null);};
+  const togglePaid=id=>setTrx(p=>p.map(t=>t.id===id?{...t,paid:!t.paid}:t));
+  const startEdit=t=>{setEditId(t.id);setEditData({...t});};
+  const saveEdit=()=>{
+    const u={...editData,amount:Number(editData.amount),qty:Number(editData.qty),hpp:Number(editData.hpp)||0};
+    setTrx(p=>p.map(t=>t.id===editId?u:t));
+    setBudget(p=>p.map(b=>b.linkedTrx===editId?{...b,amount:u.hpp*u.qty,label:`HPP – ${u.product} (${u.customer})`,date:u.date}:b));
+    setEditId(null);
+  };
+  const addTrx=()=>{
+    if(!newTrx.customer||!newTrx.product||!newTrx.amount) return;
+    const id=`TRX-${String(trxCtr.v++).padStart(3,"0")}`;
+    const date=newTrx.date||`${monthKey}-01`;
+    const qty=Number(newTrx.qty)||1,hpp=Number(newTrx.hpp)||0;
+    setTrx(p=>[{...newTrx,id,amount:Number(newTrx.amount),qty,hpp,date},...(p||[])]);
+    if(hpp>0){const bid=`B-${String(budCtr.v++).padStart(3,"0")}`;setBudget(p=>[{id:bid,type:"masuk",label:`HPP – ${newTrx.product} (${newTrx.customer})`,amount:hpp*qty,date,cat:"HPP",linkedTrx:id},...(p||[])]);}
+    setNewTrx({customer:"",product:"",qty:1,amount:"",hpp:"",date:"",paid:false});
+    setShowAdd(false);
+  };
+  const delTrx=id=>{setTrx(p=>p.filter(t=>t.id!==id));setBudget(p=>p.filter(b=>b.linkedTrx!==id));setDelConfirm(null);};
+  const addBudget=()=>{
+    if(!newBudget.label||!newBudget.amount) return;
+    const id=`B-${String(budCtr.v++).padStart(3,"0")}`;
+    const date=newBudget.date||`${monthKey}-01`;
+    setBudget(p=>[{...newBudget,id,amount:Number(newBudget.amount),date},...(p||[])]);
+    setNewBudget({type:"masuk",label:"",amount:"",date:"",cat:""});
+    setShowAddBudget(false);
+  };
+  const saveBudEdit=()=>{setBudget(p=>p.map(b=>b.id===editBudId?{...editBudData,amount:Number(editBudData.amount)}:b));setEditBudId(null);};
+  const delBud=id=>{setBudget(p=>p.filter(b=>b.id!==id));setDelBudConfirm(null);};
+
+  const TABS=["Dashboard","Daftar Pelanggan","Budget","Bagi Hasil"];
+
+  return (
+    <div style={{background:BG,minHeight:"100vh",padding:"24px 20px",fontFamily:"'Inter',sans-serif",color:TEXT,boxSizing:"border-box"}}>
+      {/* Header */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12,marginBottom:6}}>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <div style={{width:10,height:10,borderRadius:"50%",background:G,boxShadow:`0 0 8px ${G}`}}/>
+          <span style={{color:G,fontWeight:700,fontSize:18,letterSpacing:1}}>SALES DASHBOARD</span>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+          {/* Save status indicator */}
+          <div style={{display:"flex",alignItems:"center",gap:6,fontSize:11,color:saveStatus==="error"?RED:saveStatus==="saving"?MUTED:G}}>
+            {saveStatus==="saving"&&<div style={{width:8,height:8,borderRadius:"50%",border:`2px solid ${MUTED}`,borderTopColor:"transparent",animation:"spin 0.6s linear infinite"}}/>}
+            {saveStatus==="saved"&&<span>✓</span>}
+            {saveStatus==="error"&&<span>⚠</span>}
+            <span>{saveStatus==="saving"?"Menyimpan...":saveStatus==="saved"?"Tersimpan":"Gagal simpan"}</span>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:10,background:CARD,border:`1px solid ${BORDER}`,borderRadius:10,padding:"6px 14px"}}>
+            <button onClick={prevMonth} style={{background:"transparent",border:"none",color:MUTED,fontSize:20,cursor:"pointer",lineHeight:1}}>‹</button>
+            <span style={{color:TEXT,fontWeight:700,fontSize:14,minWidth:90,textAlign:"center"}}>{monthLabel}</span>
+            <button onClick={nextMonth} style={{background:"transparent",border:"none",color:MUTED,fontSize:20,cursor:"pointer",lineHeight:1}}>›</button>
+          </div>
+        </div>
+      </div>
+      <div style={{color:MUTED,fontSize:13,marginBottom:18}}>Ringkasan penjualan & transaksi bisnis kamu</div>
+      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+
+      {/* Tabs */}
+      <div style={{display:"flex",marginBottom:24,borderBottom:`1px solid ${BORDER}`,overflowX:"auto"}}>
+        {TABS.map(t=><TabBtn key={t} label={t} active={tab===t} onClick={()=>{setTab(t);setSelCustomer(null);}}/>)}
+      </div>
+
+      {/* ══ DASHBOARD ══ */}
+      {tab==="Dashboard"&&<>
+        <div style={{display:"flex",gap:14,marginBottom:24,flexWrap:"wrap"}}>
+          <Kpi label="Revenue (Lunas)" value={fmt(totalRevenue)} sub={`${trx.filter(t=>t.paid).length} transaksi lunas`} up/>
+          <Kpi label="Total Transaksi" value={trx.length} sub={`${unpaid} belum dibayar`} up={unpaid===0}/>
+          <Kpi label="Rata-rata / Trx" value={fmt(avgTrx)} sub="Per transaksi bulan ini" up/>
+          <Kpi label="Belum Dibayar" value={`${unpaid} trx`} sub="Perlu tindak lanjut" up={unpaid===0}/>
+        </div>
+        <div style={{display:"flex",gap:16,marginBottom:24,flexWrap:"wrap"}}>
+          <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:20,flex:2,minWidth:260}}>
+            <div style={{color:TEXT,fontWeight:600,marginBottom:16,fontSize:14}}>📈 Tren Revenue — {monthLabel}</div>
+            {revenueData.length?(
+              <ResponsiveContainer width="100%" height={190}>
+                <LineChart data={revenueData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={BORDER}/>
+                  <XAxis dataKey="label" tick={{fill:MUTED,fontSize:10}} axisLine={false} tickLine={false}/>
+                  <YAxis tick={{fill:MUTED,fontSize:10}} axisLine={false} tickLine={false} tickFormatter={v=>(v/1000000).toFixed(1)+"jt"}/>
+                  <Tooltip content={<TipChart/>}/>
+                  <Line type="monotone" dataKey="revenue" stroke={G} strokeWidth={2.5} dot={{fill:G,r:4}} activeDot={{r:6,fill:G,stroke:BG,strokeWidth:2}}/>
+                </LineChart>
+              </ResponsiveContainer>
+            ):<div style={{color:MUTED,textAlign:"center",padding:50,fontSize:13}}>Belum ada data transaksi lunas bulan ini.</div>}
+          </div>
+          <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:20,flex:1,minWidth:210}}>
+            <div style={{color:TEXT,fontWeight:600,marginBottom:16,fontSize:14}}>🏆 Produk Terlaris</div>
+            {topProducts.length?(
+              <ResponsiveContainer width="100%" height={190}>
+                <BarChart data={topProducts} layout="vertical" barSize={12}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={BORDER} horizontal={false}/>
+                  <XAxis type="number" tick={{fill:MUTED,fontSize:10}} axisLine={false} tickLine={false}/>
+                  <YAxis type="category" dataKey="name" tick={{fill:MUTED,fontSize:10}} axisLine={false} tickLine={false} width={95}/>
+                  <Tooltip cursor={{fill:"#22c55e22"}} formatter={v=>[`${v} unit`,"Terjual"]}/>
+                  <Bar dataKey="sales" radius={[0,6,6,0]}>
+                    {topProducts.map((_,i)=><Cell key={i} fill={i===0?G:i===1?GD:"#1e4d2b"}/>)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ):<div style={{color:MUTED,textAlign:"center",padding:50,fontSize:13}}>Belum ada data produk.</div>}
+          </div>
+        </div>
+        <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:20}}>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16,flexWrap:"wrap",gap:10}}>
+            <div style={{color:TEXT,fontWeight:600,fontSize:14}}>🧾 Transaksi — {monthLabel}</div>
+            <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+              {["Semua","Lunas","Belum"].map(f=><FBtn key={f} label={f} active={filter===f} onClick={()=>setFilter(f)}/>)}
+              <button onClick={()=>setShowProdMgr(true)} style={{background:CARD2,color:MUTED,border:`1px solid ${BORDER}`,borderRadius:8,padding:"5px 12px",fontSize:12,cursor:"pointer"}}>⚙️ Produk</button>
+              <button onClick={()=>setShowAdd(true)} style={{background:G,color:"#000",border:"none",borderRadius:8,padding:"6px 14px",fontSize:12,cursor:"pointer",fontWeight:700}}>+ Tambah</button>
+            </div>
+          </div>
+          {showAdd&&(
+            <div style={{background:"#0f1117",border:`1px solid ${G}44`,borderRadius:12,padding:16,marginBottom:16}}>
+              <div style={{color:G,fontWeight:700,fontSize:13,marginBottom:12}}>➕ Transaksi Baru</div>
+              <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
+                <div style={{flex:1,minWidth:130}}>
+                  <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Nama Klien</div>
+                  <input style={INP} placeholder="Nama klien..." value={newTrx.customer} onChange={e=>setNewTrx(p=>({...p,customer:e.target.value}))}/>
+                </div>
+                <div style={{flex:1,minWidth:130}}>
+                  <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Produk</div>
+                  <select style={INP} value={newTrx.product} onChange={e=>setNewTrx(p=>({...p,product:e.target.value}))}>
+                    <option value="">-- Pilih produk --</option>
+                    {products.map(pr=><option key={pr} value={pr}>{pr}</option>)}
+                  </select>
+                </div>
+                <div style={{flex:"0 0 70px"}}>
+                  <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Qty</div>
+                  <input style={INP} type="number" min="1" value={newTrx.qty} onChange={e=>setNewTrx(p=>({...p,qty:e.target.value}))}/>
+                </div>
+                <div style={{flex:1,minWidth:120}}>
+                  <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Harga Satuan (Rp)</div>
+                  <input style={INP} type="number" placeholder="0" value={newTrx.amount} onChange={e=>setNewTrx(p=>({...p,amount:e.target.value}))}/>
+                </div>
+                <div style={{flex:1,minWidth:120}}>
+                  <div style={{color:MUTED,fontSize:11,marginBottom:4}}>HPP / pcs (Rp)</div>
+                  <input style={INP} type="number" placeholder="0" value={newTrx.hpp} onChange={e=>setNewTrx(p=>({...p,hpp:e.target.value}))}/>
+                  {newTrx.hpp&&newTrx.qty?<div style={{color:G,fontSize:10,marginTop:3}}>→ HPP total: {fmt(Number(newTrx.hpp)*Number(newTrx.qty))}</div>:null}
+                </div>
+                <div style={{flex:"0 0 130px"}}>
+                  <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Tanggal</div>
+                  <input style={INP} type="date" value={newTrx.date} onChange={e=>setNewTrx(p=>({...p,date:e.target.value}))}/>
+                </div>
+                <div style={{display:"flex",alignItems:"flex-end",paddingBottom:8}}>
+                  <label style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer",color:MUTED,fontSize:12}}>
+                    <input type="checkbox" checked={newTrx.paid} onChange={e=>setNewTrx(p=>({...p,paid:e.target.checked}))}/> Lunas
+                  </label>
+                </div>
+              </div>
+              <div style={{display:"flex",gap:8,marginTop:14}}>
+                <button onClick={addTrx} style={{background:G,color:"#000",border:"none",borderRadius:8,padding:"8px 20px",fontWeight:700,fontSize:13,cursor:"pointer"}}>Simpan</button>
+                <button onClick={()=>setShowAdd(false)} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:8,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>Batal</button>
+              </div>
+            </div>
+          )}
+          <div style={{overflowX:"auto"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+              <thead>
+                <tr style={{borderBottom:`1px solid ${BORDER}`}}>
+                  {["ID","Klien","Produk","Qty","HPP/pcs","Total HPP","Subtotal","Tanggal","Status","Aksi"].map(h=><th key={h} style={thS}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((t,i)=>editId===t.id?(
+                  <tr key={t.id} style={{borderBottom:`1px solid ${G}44`,background:"#22c55e08"}}>
+                    <td style={td({color:G,fontWeight:600})}>{t.id}</td>
+                    <td style={{padding:"6px 6px"}}><input style={{...INP,width:110}} value={editData.customer} onChange={e=>setEditData(p=>({...p,customer:e.target.value}))}/></td>
+                    <td style={{padding:"6px 6px"}}>
+                      <select style={{...INP,width:130}} value={editData.product} onChange={e=>setEditData(p=>({...p,product:e.target.value}))}>
+                        {products.map(pr=><option key={pr} value={pr}>{pr}</option>)}
+                      </select>
+                    </td>
+                    <td style={{padding:"6px 6px"}}><input style={{...INP,width:55}} type="number" min="1" value={editData.qty} onChange={e=>setEditData(p=>({...p,qty:e.target.value}))}/></td>
+                    <td style={{padding:"6px 6px"}}><input style={{...INP,width:100}} type="number" placeholder="0" value={editData.hpp||""} onChange={e=>setEditData(p=>({...p,hpp:e.target.value}))}/></td>
+                    <td style={td({color:G,fontWeight:600,whiteSpace:"nowrap"})}>{fmt((Number(editData.hpp)||0)*Number(editData.qty))}</td>
+                    <td style={{padding:"6px 6px"}}><input style={{...INP,width:115}} type="number" value={editData.amount} onChange={e=>setEditData(p=>({...p,amount:e.target.value}))}/></td>
+                    <td style={{padding:"6px 6px"}}><input style={{...INP,width:120}} type="date" value={editData.date} onChange={e=>setEditData(p=>({...p,date:e.target.value}))}/></td>
+                    <td style={{padding:"6px 10px"}}>
+                      <label style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer",color:MUTED,fontSize:12}}>
+                        <input type="checkbox" checked={editData.paid} onChange={e=>setEditData(p=>({...p,paid:e.target.checked}))}/> Lunas
+                      </label>
+                    </td>
+                    <td style={{padding:"6px 10px"}}>
+                      <div style={{display:"flex",gap:6}}>
+                        <button onClick={saveEdit} style={{background:G,color:"#000",border:"none",borderRadius:6,padding:"5px 12px",fontSize:12,cursor:"pointer",fontWeight:700}}>Simpan</button>
+                        <button onClick={()=>setEditId(null)} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:6,padding:"5px 10px",fontSize:12,cursor:"pointer"}}>Batal</button>
+                      </div>
+                    </td>
+                  </tr>
+                ):(
+                  <tr key={t.id} style={{borderBottom:`1px solid ${BORDER}`,background:i%2===0?"transparent":"#ffffff05"}}>
+                    <td style={td({color:G,fontWeight:600,whiteSpace:"nowrap"})}>{t.id}</td>
+                    <td style={td({color:TEXT})}>{t.customer}</td>
+                    <td style={td({color:MUTED})}>{t.product}</td>
+                    <td style={td()}>
+                      <div style={{display:"flex",alignItems:"center",gap:5,justifyContent:"center"}}>
+                        <button onClick={()=>setTrx(p=>p.map(x=>x.id===t.id?{...x,qty:Math.max(1,x.qty-1)}:x))} style={{background:CARD2,color:TEXT,border:`1px solid ${BORDER}`,borderRadius:6,width:22,height:22,cursor:"pointer",fontSize:13,display:"flex",alignItems:"center",justifyContent:"center"}}>−</button>
+                        <span style={{minWidth:18,textAlign:"center",fontWeight:700}}>{t.qty}</span>
+                        <button onClick={()=>setTrx(p=>p.map(x=>x.id===t.id?{...x,qty:x.qty+1}:x))} style={{background:CARD2,color:G,border:`1px solid ${G}44`,borderRadius:6,width:22,height:22,cursor:"pointer",fontSize:13,display:"flex",alignItems:"center",justifyContent:"center"}}>+</button>
+                      </div>
+                    </td>
+                    <td style={td({color:MUTED,whiteSpace:"nowrap"})}>{t.hpp?fmt(t.hpp):<span style={{color:"#2a2f45"}}>—</span>}</td>
+                    <td style={td({color:G,fontWeight:600,whiteSpace:"nowrap"})}>{t.hpp?fmt(Number(t.hpp)*Number(t.qty)):<span style={{color:"#2a2f45"}}>—</span>}</td>
+                    <td style={td({color:TEXT,fontWeight:600,whiteSpace:"nowrap"})}>{fmt(Number(t.amount)*Number(t.qty))}</td>
+                    <td style={td({color:MUTED,whiteSpace:"nowrap"})}>{t.date}</td>
+                    <td style={td()}>
+                      <button onClick={()=>togglePaid(t.id)} style={{background:t.paid?"#14532d55":"#4c0d0d55",color:t.paid?G:RED,border:`1px solid ${t.paid?G+"66":RED+"66"}`,borderRadius:20,padding:"4px 12px",fontSize:11,fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>
+                        {t.paid?"✓ Lunas":"✗ Belum"}
+                      </button>
+                    </td>
+                    <td style={td()}>
+                      <div style={{display:"flex",gap:6}}>
+                        <button onClick={()=>startEdit(t)} style={{background:"transparent",color:G,border:`1px solid ${G}44`,borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>✏️</button>
+                        <button onClick={()=>setDelConfirm(t.id)} style={{background:"transparent",color:RED,border:`1px solid ${RED}44`,borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>🗑️</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {filtered.length===0&&<div style={{color:MUTED,textAlign:"center",padding:30,fontSize:13}}>Belum ada transaksi. Klik "+ Tambah" untuk mulai.</div>}
+          </div>
+        </div>
+      </>}
+
+      {/* ══ PELANGGAN ══ */}
+      {tab==="Daftar Pelanggan"&&(
+        <div>
+          {!selCustomer?(
+            <>
+              <div style={{color:TEXT,fontWeight:600,fontSize:14,marginBottom:16}}>👥 Pelanggan — {monthLabel} ({customers.length} orang)</div>
+              {customers.length===0&&<div style={{color:MUTED,textAlign:"center",padding:60,fontSize:13}}>Belum ada pelanggan bulan ini.</div>}
+              <div style={{display:"flex",flexDirection:"column",gap:12}}>
+                {customers.map((c,i)=>(
+                  <div key={c.name} onClick={()=>setSelCustomer(c.name)}
+                    style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:"18px 20px",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12}}
+                    onMouseEnter={e=>e.currentTarget.style.border=`1px solid ${G}66`}
+                    onMouseLeave={e=>e.currentTarget.style.border=`1px solid ${BORDER}`}>
+                    <div style={{display:"flex",alignItems:"center",gap:14}}>
+                      <div style={{width:42,height:42,borderRadius:"50%",background:i===0?G:GD+"88",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,fontSize:16,color:i===0?"#000":G,flexShrink:0}}>{c.name.charAt(0).toUpperCase()}</div>
+                      <div>
+                        <div style={{color:TEXT,fontWeight:700,fontSize:14}}>{c.name}</div>
+                        <div style={{color:MUTED,fontSize:12,marginTop:2}}>{c.totalTrx} transaksi · {c.totalItems} item</div>
+                      </div>
+                    </div>
+                    <div style={{display:"flex",gap:16,alignItems:"center",flexWrap:"wrap"}}>
+                      <div style={{textAlign:"right"}}>
+                        <div style={{color:MUTED,fontSize:11}}>Total Belanja</div>
+                        <div style={{color:G,fontWeight:700,fontSize:14}}>{fmt(c.totalSpend)}</div>
+                      </div>
+                      <div style={{display:"flex",gap:6}}>
+                        <span style={{background:"#14532d55",color:G,border:`1px solid ${G}66`,borderRadius:20,padding:"3px 10px",fontSize:11,fontWeight:700}}>✓ {c.lunas}</span>
+                        {c.belum>0&&<span style={{background:"#4c0d0d55",color:RED,border:`1px solid ${RED}66`,borderRadius:20,padding:"3px 10px",fontSize:11,fontWeight:700}}>✗ {c.belum}</span>}
+                      </div>
+                      <div style={{color:MUTED,fontSize:18}}>›</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ):(()=>{
+            const c=customers.find(x=>x.name===selCustomer);
+            if(!c) return null;
+            return(
+              <>
+                <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:20}}>
+                  <button onClick={()=>setSelCustomer(null)} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:8,padding:"6px 14px",fontSize:13,cursor:"pointer"}}>← Kembali</button>
+                  <div>
+                    <div style={{color:TEXT,fontWeight:700,fontSize:16}}>{selCustomer}</div>
+                    <div style={{color:MUTED,fontSize:12}}>{monthLabel}</div>
+                  </div>
+                </div>
+                <div style={{display:"flex",gap:14,marginBottom:20,flexWrap:"wrap"}}>
+                  <Kpi label="Total Transaksi" value={c.totalTrx} sub={`${c.lunas} lunas, ${c.belum} belum`} up={c.belum===0}/>
+                  <Kpi label="Total Item" value={`${c.totalItems} item`} sub="Semua pesanan" up/>
+                  <Kpi label="Total Belanja" value={fmt(c.totalSpend)} sub="Akumulasi bulan ini" up/>
+                </div>
+                <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:20}}>
+                  <div style={{color:TEXT,fontWeight:600,fontSize:14,marginBottom:16}}>🧾 Riwayat Pesanan</div>
+                  <div style={{overflowX:"auto"}}>
+                    <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+                      <thead>
+                        <tr style={{borderBottom:`1px solid ${BORDER}`}}>
+                          {["ID","Produk","Qty","Harga Satuan","Subtotal","Tanggal","Status"].map(h=><th key={h} style={thS}>{h}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {c.orders.map((t,i)=>(
+                          <tr key={t.id} style={{borderBottom:`1px solid ${BORDER}`,background:i%2===0?"transparent":"#ffffff05"}}>
+                            <td style={td({color:G,fontWeight:600})}>{t.id}</td>
+                            <td style={td({color:TEXT})}>{t.product}</td>
+                            <td style={td()}>
+                              <div style={{display:"flex",alignItems:"center",gap:6}}>
+                                <button onClick={()=>setTrx(p=>p.map(x=>x.id===t.id?{...x,qty:Math.max(1,x.qty-1)}:x))} style={{background:CARD2,color:TEXT,border:`1px solid ${BORDER}`,borderRadius:6,width:24,height:24,cursor:"pointer",fontSize:13,display:"flex",alignItems:"center",justifyContent:"center"}}>−</button>
+                                <span style={{minWidth:20,textAlign:"center",fontWeight:700}}>{t.qty}</span>
+                                <button onClick={()=>setTrx(p=>p.map(x=>x.id===t.id?{...x,qty:x.qty+1}:x))} style={{background:CARD2,color:G,border:`1px solid ${G}44`,borderRadius:6,width:24,height:24,cursor:"pointer",fontSize:13,display:"flex",alignItems:"center",justifyContent:"center"}}>+</button>
+                              </div>
+                            </td>
+                            <td style={td({color:MUTED,whiteSpace:"nowrap"})}>{fmt(t.amount)}</td>
+                            <td style={td({color:TEXT,fontWeight:600,whiteSpace:"nowrap"})}>{fmt(Number(t.amount)*Number(t.qty))}</td>
+                            <td style={td({color:MUTED,whiteSpace:"nowrap"})}>{t.date}</td>
+                            <td style={td()}>
+                              <button onClick={()=>togglePaid(t.id)} style={{background:t.paid?"#14532d55":"#4c0d0d55",color:t.paid?G:RED,border:`1px solid ${t.paid?G+"66":RED+"66"}`,borderRadius:20,padding:"4px 12px",fontSize:11,fontWeight:700,cursor:"pointer"}}>
+                                {t.paid?"✓ Lunas":"✗ Belum"}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* ══ BUDGET ══ */}
+      {tab==="Budget"&&(
+        <div>
+          <div style={{display:"flex",gap:14,marginBottom:24,flexWrap:"wrap"}}>
+            <Kpi label="Total Pemasukan" value={fmt(totalMasuk)} sub={`${budget.filter(b=>b.type==="masuk").length} entri`} up color={G}/>
+            <Kpi label="Total Pengeluaran" value={fmt(totalKeluar)} sub={`${budget.filter(b=>b.type==="keluar").length} entri`} up={false} color={RED}/>
+            <Kpi label="Saldo Bersih" value={fmt(totalMasuk-totalKeluar)} sub={(totalMasuk-totalKeluar)>=0?"Surplus":"Defisit"} up={(totalMasuk-totalKeluar)>=0}/>
+          </div>
+          <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:20}}>
+            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16,flexWrap:"wrap",gap:10}}>
+              <div style={{color:TEXT,fontWeight:600,fontSize:14}}>💰 Keluar / Masuk Budget — {monthLabel}</div>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                {["Semua","Masuk","Keluar"].map(f=><FBtn key={f} label={f} active={budFilter===f} onClick={()=>setBudFilter(f)} ac={f==="Keluar"?RED:G}/>)}
+                <button onClick={()=>setShowAddBudget(true)} style={{background:G,color:"#000",border:"none",borderRadius:8,padding:"6px 14px",fontSize:12,cursor:"pointer",fontWeight:700}}>+ Tambah</button>
+              </div>
+            </div>
+            {showAddBudget&&(
+              <div style={{background:"#0f1117",border:`1px solid ${G}44`,borderRadius:12,padding:16,marginBottom:16}}>
+                <div style={{color:G,fontWeight:700,fontSize:13,marginBottom:12}}>➕ Entri Budget Baru</div>
+                <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
+                  <div style={{flex:"0 0 120px"}}>
+                    <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Tipe</div>
+                    <select style={INP} value={newBudget.type} onChange={e=>setNewBudget(p=>({...p,type:e.target.value}))}>
+                      <option value="masuk">💚 Masuk</option>
+                      <option value="keluar">🔴 Keluar</option>
+                    </select>
+                  </div>
+                  <div style={{flex:1,minWidth:130}}>
+                    <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Keterangan</div>
+                    <input style={INP} placeholder="Contoh: Sewa kantor..." value={newBudget.label} onChange={e=>setNewBudget(p=>({...p,label:e.target.value}))}/>
+                  </div>
+                  <div style={{flex:1,minWidth:110}}>
+                    <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Jumlah (Rp)</div>
+                    <input style={INP} type="number" placeholder="0" value={newBudget.amount} onChange={e=>setNewBudget(p=>({...p,amount:e.target.value}))}/>
+                  </div>
+                  <div style={{flex:"0 0 130px"}}>
+                    <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Tanggal</div>
+                    <input style={INP} type="date" value={newBudget.date} onChange={e=>setNewBudget(p=>({...p,date:e.target.value}))}/>
+                  </div>
+                  <div style={{flex:1,minWidth:110}}>
+                    <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Kategori</div>
+                    <input style={INP} placeholder="Operasional, SDM..." value={newBudget.cat} onChange={e=>setNewBudget(p=>({...p,cat:e.target.value}))}/>
+                  </div>
+                </div>
+                <div style={{display:"flex",gap:8,marginTop:14}}>
+                  <button onClick={addBudget} style={{background:G,color:"#000",border:"none",borderRadius:8,padding:"8px 20px",fontWeight:700,fontSize:13,cursor:"pointer"}}>Simpan</button>
+                  <button onClick={()=>setShowAddBudget(false)} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:8,padding:"8px 16px",fontSize:13,cursor:"pointer"}}>Batal</button>
+                </div>
+              </div>
+            )}
+            <div style={{overflowX:"auto"}}>
+              <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+                <thead>
+                  <tr style={{borderBottom:`1px solid ${BORDER}`}}>
+                    {["ID","Tipe","Keterangan","Kategori","Jumlah","Tanggal","Aksi"].map(h=><th key={h} style={thS}>{h}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredBudget.map((b,i)=>editBudId===b.id?(
+                    <tr key={b.id} style={{borderBottom:`1px solid ${G}44`,background:"#22c55e08"}}>
+                      <td style={td({color:G,fontWeight:600})}>{b.id}</td>
+                      <td style={{padding:"6px 6px"}}>
+                        <select style={{...INP,width:100}} value={editBudData.type} onChange={e=>setEditBudData(p=>({...p,type:e.target.value}))}>
+                          <option value="masuk">Masuk</option>
+                          <option value="keluar">Keluar</option>
+                        </select>
+                      </td>
+                      <td style={{padding:"6px 6px"}}><input style={{...INP,width:130}} value={editBudData.label} onChange={e=>setEditBudData(p=>({...p,label:e.target.value}))}/></td>
+                      <td style={{padding:"6px 6px"}}><input style={{...INP,width:100}} value={editBudData.cat||""} onChange={e=>setEditBudData(p=>({...p,cat:e.target.value}))}/></td>
+                      <td style={{padding:"6px 6px"}}><input style={{...INP,width:120}} type="number" value={editBudData.amount} onChange={e=>setEditBudData(p=>({...p,amount:e.target.value}))}/></td>
+                      <td style={{padding:"6px 6px"}}><input style={{...INP,width:120}} type="date" value={editBudData.date} onChange={e=>setEditBudData(p=>({...p,date:e.target.value}))}/></td>
+                      <td style={{padding:"6px 10px"}}>
+                        <div style={{display:"flex",gap:6}}>
+                          <button onClick={saveBudEdit} style={{background:G,color:"#000",border:"none",borderRadius:6,padding:"5px 12px",fontSize:12,cursor:"pointer",fontWeight:700}}>Simpan</button>
+                          <button onClick={()=>setEditBudId(null)} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:6,padding:"5px 10px",fontSize:12,cursor:"pointer"}}>Batal</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ):(
+                    <tr key={b.id} style={{borderBottom:`1px solid ${BORDER}`,background:i%2===0?"transparent":"#ffffff05"}}>
+                      <td style={td({color:G,fontWeight:600})}>{b.id}</td>
+                      <td style={td()}>
+                        <span style={{background:b.type==="masuk"?"#14532d55":"#4c0d0d55",color:b.type==="masuk"?G:RED,border:`1px solid ${b.type==="masuk"?G+"66":RED+"66"}`,borderRadius:20,padding:"3px 12px",fontSize:11,fontWeight:700}}>
+                          {b.type==="masuk"?"▲ Masuk":"▼ Keluar"}
+                        </span>
+                      </td>
+                      <td style={td({color:TEXT})}>{b.label}</td>
+                      <td style={td()}>{b.cat&&<span style={{background:CARD2,color:MUTED,border:`1px solid ${BORDER}`,borderRadius:20,padding:"2px 10px",fontSize:11}}>{b.cat}</span>}</td>
+                      <td style={td({color:b.type==="masuk"?G:RED,fontWeight:700,whiteSpace:"nowrap"})}>{fmt(b.amount)}</td>
+                      <td style={td({color:MUTED,whiteSpace:"nowrap"})}>{b.date}</td>
+                      <td style={td()}>
+                        <div style={{display:"flex",gap:6}}>
+                          <button onClick={()=>{setEditBudId(b.id);setEditBudData({...b});}} style={{background:"transparent",color:G,border:`1px solid ${G}44`,borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>✏️</button>
+                          <button onClick={()=>setDelBudConfirm(b.id)} style={{background:"transparent",color:RED,border:`1px solid ${RED}44`,borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>🗑️</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {filteredBudget.length===0&&<div style={{color:MUTED,textAlign:"center",padding:30,fontSize:13}}>Belum ada entri budget. Klik "+ Tambah" untuk mulai.</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══ BAGI HASIL ══ */}
+      {tab==="Bagi Hasil"&&(
+        <div>
+          <div style={{display:"flex",gap:14,marginBottom:24,flexWrap:"wrap"}}>
+            <Kpi label="Revenue (Lunas)" value={fmt(totalRevenue)} sub="Total penjualan lunas" up/>
+            <Kpi label="Total HPP" value={fmt(totalHPP)} sub={`${trx.filter(t=>t.hpp>0).length} transaksi ber-HPP`} up={false} color={RED}/>
+            <Kpi label="Net Revenue" value={fmt(netRevenue)} sub={netRevenue>=0?"Siap dibagi":"Net negatif"} up={netRevenue>=0} color={netRevenue>=0?G:RED}/>
+          </div>
+          <div style={{display:"flex",gap:16,marginBottom:24,flexWrap:"wrap"}}>
+            <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:24,flex:1,minWidth:240,display:"flex",flexDirection:"column",alignItems:"center"}}>
+              <div style={{color:TEXT,fontWeight:600,fontSize:14,marginBottom:16,alignSelf:"flex-start"}}>🥧 Proporsi Bagi Hasil</div>
+              {netRevenue>0?(
+                <ResponsiveContainer width="100%" height={220}>
+                  <PieChart>
+                    <Pie data={pieData} cx="50%" cy="50%" innerRadius={55} outerRadius={85} paddingAngle={3} dataKey="value">
+                      {pieData.map((entry,i)=><Cell key={i} fill={entry.color}/>)}
+                    </Pie>
+                    <Tooltip formatter={(v,n)=>[fmt(v),n]}/>
+                  </PieChart>
+                </ResponsiveContainer>
+              ):<div style={{color:MUTED,textAlign:"center",padding:40,fontSize:13}}>Net revenue harus lebih dari 0 untuk menampilkan grafik.</div>}
+              <div style={{display:"flex",gap:16,marginTop:8}}>
+                <div style={{display:"flex",alignItems:"center",gap:6}}><div style={{width:12,height:12,borderRadius:3,background:G}}/><span style={{color:MUTED,fontSize:12}}>{split40Name} (40%)</span></div>
+                <div style={{display:"flex",alignItems:"center",gap:6}}><div style={{width:12,height:12,borderRadius:3,background:"#3b82f6"}}/><span style={{color:MUTED,fontSize:12}}>{split60Name} (60%)</span></div>
+              </div>
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:14,flex:1,minWidth:240}}>
+              <div style={{background:CARD,border:`1px solid ${G}44`,borderRadius:14,padding:22}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+                  <div style={{color:MUTED,fontSize:11,textTransform:"uppercase",letterSpacing:1}}>{split40Name}</div>
+                  <span style={{background:`${G}22`,color:G,borderRadius:20,padding:"2px 10px",fontSize:11,fontWeight:700}}>40%</span>
+                </div>
+                <div style={{color:G,fontSize:26,fontWeight:700}}>{fmt(Math.max(0,split40))}</div>
+                <div style={{color:MUTED,fontSize:12,marginTop:4}}>dari Net Revenue {fmt(Math.max(0,netRevenue))}</div>
+              </div>
+              <div style={{background:CARD,border:"1px solid #3b82f644",borderRadius:14,padding:22}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+                  <div style={{color:MUTED,fontSize:11,textTransform:"uppercase",letterSpacing:1}}>{split60Name}</div>
+                  <span style={{background:"#3b82f622",color:"#3b82f6",borderRadius:20,padding:"2px 10px",fontSize:11,fontWeight:700}}>60%</span>
+                </div>
+                <div style={{color:"#3b82f6",fontSize:26,fontWeight:700}}>{fmt(Math.max(0,split60))}</div>
+                <div style={{color:MUTED,fontSize:12,marginTop:4}}>dari Net Revenue {fmt(Math.max(0,netRevenue))}</div>
+              </div>
+              <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:18}}>
+                {!editSplitNames?(
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <div style={{color:MUTED,fontSize:12}}>Nama pihak: <b style={{color:TEXT}}>{split40Name}</b> & <b style={{color:TEXT}}>{split60Name}</b></div>
+                    <button onClick={()=>setEditSplitNames(true)} style={{background:"transparent",color:G,border:`1px solid ${G}44`,borderRadius:8,padding:"5px 12px",fontSize:12,cursor:"pointer"}}>✏️ Ubah Nama</button>
+                  </div>
+                ):(
+                  <div>
+                    <div style={{color:G,fontWeight:700,fontSize:13,marginBottom:10}}>✏️ Ubah Nama Pihak</div>
+                    <div style={{display:"flex",gap:10,flexWrap:"wrap",marginBottom:12}}>
+                      <div style={{flex:1,minWidth:120}}>
+                        <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Nama (40%)</div>
+                        <input style={INP} value={split40Name} onChange={e=>setSplit40Name(e.target.value)}/>
+                      </div>
+                      <div style={{flex:1,minWidth:120}}>
+                        <div style={{color:MUTED,fontSize:11,marginBottom:4}}>Nama (60%)</div>
+                        <input style={INP} value={split60Name} onChange={e=>setSplit60Name(e.target.value)}/>
+                      </div>
+                    </div>
+                    <button onClick={()=>setEditSplitNames(false)} style={{background:G,color:"#000",border:"none",borderRadius:8,padding:"7px 18px",fontWeight:700,fontSize:13,cursor:"pointer"}}>Simpan</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:14,padding:20}}>
+            <div style={{color:TEXT,fontWeight:600,fontSize:14,marginBottom:16}}>📊 Rincian Perhitungan — {monthLabel}</div>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+              <tbody>
+                {[
+                  ["Gross Revenue (Lunas)",fmt(totalRevenue),TEXT],
+                  ["Total HPP (semua transaksi)",`- ${fmt(totalHPP)}`,RED],
+                  ["Net Revenue",fmt(Math.max(0,netRevenue)),G],
+                  [`${split40Name} (40%)`,fmt(Math.max(0,split40)),G],
+                  [`${split60Name} (60%)`,fmt(Math.max(0,split60)),"#3b82f6"],
+                ].map(([label,value,color],i)=>(
+                  <tr key={i} style={{borderBottom:`1px solid ${BORDER}`,background:i===2?"#22c55e08":i%2===0?"transparent":"#ffffff04"}}>
+                    <td style={{padding:"14px 12px",color:i===2||i>=3?TEXT:MUTED,fontWeight:i===2||i>=3?700:400}}>{label}</td>
+                    <td style={{padding:"14px 12px",color,fontWeight:700,textAlign:"right",fontSize:i===2?16:13}}>{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ══ PRODUCT MODAL ══ */}
+      {showProdMgr&&(
+        <Modal title="⚙️ Kelola Produk" onClose={()=>{setShowProdMgr(false);setEditProdIdx(null);}}>
+          <div style={{display:"flex",gap:8,marginBottom:16}}>
+            <input style={{...INP,flex:1}} placeholder="Nama produk baru..." value={newProd} onChange={e=>setNewProd(e.target.value)}
+              onKeyDown={e=>{if(e.key==="Enter"&&newProd.trim()){setProducts(p=>[...p,newProd.trim()]);setNewProd("");}}}/>
+            <button onClick={()=>{if(newProd.trim()){setProducts(p=>[...p,newProd.trim()]);setNewProd("");}}}
+              style={{background:G,color:"#000",border:"none",borderRadius:8,padding:"7px 16px",fontWeight:700,cursor:"pointer",whiteSpace:"nowrap"}}>+ Tambah</button>
+          </div>
+          {products.length===0&&<div style={{color:MUTED,textAlign:"center",padding:20,fontSize:13}}>Belum ada produk. Tambahkan di atas.</div>}
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            {products.map((pr,i)=>(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:8,background:CARD2,borderRadius:8,padding:"8px 12px"}}>
+                {editProdIdx===i?(
+                  <>
+                    <input style={{...INP,flex:1,padding:"5px 8px"}} value={editProdVal} onChange={e=>setEditProdVal(e.target.value)} autoFocus
+                      onKeyDown={e=>{if(e.key==="Enter"){const p=[...products];p[i]=editProdVal;setProducts(p);setEditProdIdx(null);}}}/>
+                    <button onClick={()=>{const p=[...products];p[i]=editProdVal;setProducts(p);setEditProdIdx(null);}}
+                      style={{background:G,color:"#000",border:"none",borderRadius:6,padding:"5px 12px",fontWeight:700,cursor:"pointer",fontSize:12}}>Simpan</button>
+                    <button onClick={()=>setEditProdIdx(null)} style={{background:"transparent",color:MUTED,border:`1px solid ${BORDER}`,borderRadius:6,padding:"5px 10px",cursor:"pointer",fontSize:12}}>Batal</button>
+                  </>
+                ):(
+                  <>
+                    <span style={{flex:1,color:TEXT,fontSize:13}}>{pr}</span>
+                    <button onClick={()=>{setEditProdIdx(i);setEditProdVal(pr);}} style={{background:"transparent",color:G,border:`1px solid ${G}44`,borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>✏️</button>
+                    <button onClick={()=>setProducts(p=>p.filter((_,j)=>j!==i))} style={{background:"transparent",color:RED,border:`1px solid ${RED}44`,borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>🗑️</button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {delConfirm&&<ConfirmModal id={delConfirm} label="Hapus Transaksi?" onConfirm={()=>delTrx(delConfirm)} onCancel={()=>setDelConfirm(null)}/>}
+      {delBudConfirm&&<ConfirmModal id={delBudConfirm} label="Hapus Entri Budget?" onConfirm={()=>delBud(delBudConfirm)} onCancel={()=>setDelBudConfirm(null)}/>}
+    </div>
+  );
+}
